@@ -6,6 +6,39 @@ const { put } = require('@vercel/blob');
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
+// --- OJAKH WRITE PROTECTION ---
+// Reading is open to everyone. Creating, editing, deleting and uploading need the
+// admin key, sent in the "x-admin-key" header. The key is set in Vercel as the
+// OJAKH_ADMIN_KEY environment variable. If it is not set, all writes are refused.
+const { timingSafeEqual, createHash } = require('crypto');
+
+const READ_ONLY_POSTS = new Set(['/recipes/find-by-ingredients']);
+
+function keysMatch(given, expected) {
+  const a = createHash('sha256').update(String(given)).digest();
+  const b = createHash('sha256').update(String(expected)).digest();
+  return timingSafeEqual(a, b);
+}
+
+app.use('/ojakh', (req, res, next) => {
+  const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (!isWrite || (req.method === 'POST' && READ_ONLY_POSTS.has(req.path))) {
+    return next();
+  }
+
+  const expected = process.env.OJAKH_ADMIN_KEY;
+  if (!expected) {
+    return res.status(503).json({ error: 'Editing is not configured on the server.' });
+  }
+
+  const given = req.get('x-admin-key');
+  if (!given || !keysMatch(given, expected)) {
+    return res.status(401).json({ error: 'Wrong or missing admin password.' });
+  }
+
+  next();
+});
+
 const nvagPool = new Pool({
   connectionString: process.env.NVAG_DATABASE_URL,
 });
