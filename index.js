@@ -51,29 +51,73 @@ app.get('/', (req, res) => {
   res.send('Welcome to the Ojakh Recipe API!');
 });
 
+// Inserts one recipe with its ingredients. Runs inside the caller's transaction.
+async function insertRecipe(client, { title, category, cover_image_url, ingredients = [], steps = [] }) {
+  const recipeQuery = 'INSERT INTO recipes (title, category, cover_image_url, steps) VALUES ($1, $2, $3, $4) RETURNING id';
+  const recipeResult = await client.query(recipeQuery, [title, category, cover_image_url || null, JSON.stringify(steps)]);
+  const recipeId = recipeResult.rows[0].id;
+
+  for (const ing of ingredients) {
+    if (ing.name) {
+      const ingQuery = 'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id';
+      const ingResult = await client.query(ingQuery, [ing.name.toLowerCase()]);
+      const ingredientId = ingResult.rows[0].id;
+
+      const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)';
+      await client.query(recipeIngQuery, [recipeId, ingredientId, ing.amount]);
+    }
+  }
+  return recipeId;
+}
+
+// --- TEMPORARY: RECIPES ADDED THROUGH GIT ---
+// Every .json file in ojakh-seed/ is a recipe. On the first /ojakh request after a
+// deploy, any recipe whose title is not in the database yet is added. Nothing here
+// is reachable from outside; only someone who can push to this repo can add recipes.
+// To turn this off: delete the ojakh-seed folder (or this block and the middleware).
+const fs = require('fs');
+const path = require('path');
+let seedDone = null;
+
+async function seedRecipes() {
+  const dir = path.join(__dirname, 'ojakh-seed');
+  if (!fs.existsSync(dir)) return;
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  for (const file of files) {
+    const recipe = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const client = await ojakhPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(724501)');
+      const exists = await client.query('SELECT 1 FROM recipes WHERE title = $1 LIMIT 1', [recipe.title]);
+      if (exists.rowCount === 0) {
+        await insertRecipe(client, recipe);
+        console.log(`Seeded recipe from ${file}: ${recipe.title}`);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      console.error(`Seeding ${file} failed:`, err.message);
+    } finally {
+      client.release();
+    }
+  }
+}
+
+app.use('/ojakh', async (req, res, next) => {
+  if (!seedDone) seedDone = seedRecipes().catch((err) => console.error('Seeding failed:', err.message));
+  await seedDone;
+  next();
+});
+
 // --- CREATE A NEW RECIPE ---
 app.post('/ojakh/recipes', async (req, res) => {
-  const { title, category, cover_image_url, ingredients, steps } = req.body;
   const client = await ojakhPool.connect();
 
   try {
     await client.query('BEGIN');
-
-    const recipeQuery = 'INSERT INTO recipes (title, category, cover_image_url, steps) VALUES ($1, $2, $3, $4) RETURNING id';
-    const recipeResult = await client.query(recipeQuery, [title, category, cover_image_url, JSON.stringify(steps)]);
-    const recipeId = recipeResult.rows[0].id;
-
-    for (const ing of ingredients) {
-      if (ing.name) {
-        const ingQuery = 'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id';
-        const ingResult = await client.query(ingQuery, [ing.name.toLowerCase()]);
-        const ingredientId = ingResult.rows[0].id;
-
-        const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)';
-        await client.query(recipeIngQuery, [recipeId, ingredientId, ing.amount]);
-      }
-    }
-
+    const recipeId = await insertRecipe(client, req.body);
+    const { title } = req.body;
     await client.query('COMMIT');
     res.status(201).json({ id: recipeId, title });
 
