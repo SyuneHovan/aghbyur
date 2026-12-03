@@ -167,16 +167,26 @@ app.put('/ojakh/recipes/:id', async (req, res) => {
 
 // --- DELETE A RECIPE ---
 app.delete('/ojakh/recipes/:id', async (req, res) => {
+  const { id } = req.params;
+  const client = await ojakhPool.connect();
   try {
-    const { id } = req.params;
-    const deleteOp = await ojakhPool.query("DELETE FROM recipes WHERE id = $1 RETURNING title", [id]);
+    await client.query('BEGIN');
+    // Remove the recipe's ingredient links first, so the delete works even if
+    // the foreign key has no ON DELETE CASCADE.
+    await client.query("DELETE FROM recipe_ingredients WHERE recipe_id = $1", [id]);
+    const deleteOp = await client.query("DELETE FROM recipes WHERE id = $1 RETURNING title", [id]);
     if (deleteOp.rowCount === 0) {
-      return res.status(404).send("Recipe not found.");
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: "Recipe not found." });
     }
+    await client.query('COMMIT');
     res.json({ message: `Recipe '${deleteOp.rows[0].title}' deleted successfully` });
   } catch (err) {
-    console.error(err.message);
-    res.status(500).send("Server Error");
+    await client.query('ROLLBACK');
+    console.error('Error deleting recipe:', err.message);
+    res.status(500).json({ error: "Server error while deleting the recipe." });
+  } finally {
+    client.release();
   }
 });
 
