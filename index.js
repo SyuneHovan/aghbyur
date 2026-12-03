@@ -242,7 +242,11 @@ app.get('/ojakh/ingredients', async (req, res) => {
     // deleted recipes don't linger in the pantry.
     const result = await ojakhPool.query(
       `SELECT i.name FROM ingredients i
-       WHERE EXISTS (SELECT 1 FROM recipe_ingredients ri WHERE ri.ingredient_id = i.id)
+       WHERE EXISTS (
+         SELECT 1 FROM recipe_ingredients ri
+         JOIN recipes r ON r.id = ri.recipe_id
+         WHERE ri.ingredient_id = i.id
+       )
        ORDER BY i.name ASC`
     );
     res.json(result.rows.map(row => row.name));
