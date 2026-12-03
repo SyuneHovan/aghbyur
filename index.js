@@ -72,28 +72,81 @@ async function insertRecipe(client, { title, category, cover_image_url, ingredie
 
 // --- TEMPORARY: RECIPES ADDED THROUGH GIT ---
 // Every .json file in ojakh-seed/ is a recipe. On the first /ojakh request after a
-// deploy, any recipe whose title is not in the database yet is added. Nothing here
-// is reachable from outside; only someone who can push to this repo can add recipes.
-// To turn this off: delete the ojakh-seed folder (or this block and the middleware).
+// deploy, each file is applied once per version of its content:
+//  - a new file adds its recipe (or updates one with the same title);
+//  - a changed file updates the recipe it created (the photo is kept unless the
+//    file sets one);
+//  - an unchanged file does nothing, so edits made in the app are kept;
+//  - if the recipe was deleted in the app, it is not brought back.
+// Nothing here is reachable from outside; only someone who can push to this repo can
+// add recipes. To turn this off: delete the ojakh-seed folder (or this block and the
+// middleware below). The ojakh_seed_log table can be dropped afterwards.
 const fs = require('fs');
 const path = require('path');
 let seedDone = null;
 
+async function replaceIngredients(client, recipeId, ingredients = []) {
+  await client.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [recipeId]);
+  for (const ing of ingredients) {
+    if (!ing.name) continue;
+    const ingResult = await client.query(
+      'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id',
+      [ing.name.toLowerCase()]
+    );
+    await client.query(
+      'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)',
+      [recipeId, ingResult.rows[0].id, ing.amount]
+    );
+  }
+}
+
 async function seedRecipes() {
   const dir = path.join(__dirname, 'ojakh-seed');
   if (!fs.existsSync(dir)) return;
+  await ojakhPool.query(
+    'CREATE TABLE IF NOT EXISTS ojakh_seed_log (file TEXT PRIMARY KEY, hash TEXT NOT NULL, recipe_id INTEGER)'
+  );
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
   for (const file of files) {
-    const recipe = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const raw = fs.readFileSync(path.join(dir, file), 'utf8');
+    const hash = createHash('sha256').update(raw).digest('hex');
+    const recipe = JSON.parse(raw);
     const client = await ojakhPool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(724501)');
-      const exists = await client.query('SELECT 1 FROM recipes WHERE title = $1 LIMIT 1', [recipe.title]);
-      if (exists.rowCount === 0) {
-        await insertRecipe(client, recipe);
-        console.log(`Seeded recipe from ${file}: ${recipe.title}`);
+      const log = (await client.query('SELECT hash, recipe_id FROM ojakh_seed_log WHERE file = $1', [file])).rows[0];
+      if (log && log.hash === hash) {
+        await client.query('COMMIT');
+        continue;
       }
+
+      let recipeId = null;
+      if (log) {
+        const found = await client.query('SELECT id FROM recipes WHERE id = $1', [log.recipe_id]);
+        recipeId = found.rows[0]?.id ?? null;
+      } else {
+        const found = await client.query('SELECT id FROM recipes WHERE title = $1 ORDER BY id LIMIT 1', [recipe.title]);
+        recipeId = found.rows[0]?.id ?? null;
+      }
+
+      if (recipeId) {
+        await client.query(
+          'UPDATE recipes SET title = $1, category = $2, steps = $3, cover_image_url = COALESCE($4, cover_image_url) WHERE id = $5',
+          [recipe.title, recipe.category, JSON.stringify(recipe.steps || []), recipe.cover_image_url || null, recipeId]
+        );
+        await replaceIngredients(client, recipeId, recipe.ingredients);
+        console.log(`Seed ${file}: updated recipe ${recipeId}`);
+      } else if (!log) {
+        recipeId = await insertRecipe(client, recipe);
+        console.log(`Seed ${file}: added recipe ${recipeId}`);
+      } // else: it was deleted in the app; leave it deleted.
+
+      await client.query(
+        `INSERT INTO ojakh_seed_log (file, hash, recipe_id) VALUES ($1, $2, $3)
+         ON CONFLICT (file) DO UPDATE SET hash = EXCLUDED.hash, recipe_id = EXCLUDED.recipe_id`,
+        [file, hash, recipeId ?? log?.recipe_id ?? null]
+      );
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
