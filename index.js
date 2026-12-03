@@ -238,7 +238,13 @@ app.delete('/ojakh/recipes/:id', async (req, res) => {
 // --- GET ALL UNIQUE INGREDIENTS ---
 app.get('/ojakh/ingredients', async (req, res) => {
   try {
-    const result = await ojakhPool.query("SELECT name FROM ingredients ORDER BY name ASC");
+    // Only ingredients that at least one recipe still uses, so ingredients of
+    // deleted recipes don't linger in the pantry.
+    const result = await ojakhPool.query(
+      `SELECT i.name FROM ingredients i
+       WHERE EXISTS (SELECT 1 FROM recipe_ingredients ri WHERE ri.ingredient_id = i.id)
+       ORDER BY i.name ASC`
+    );
     res.json(result.rows.map(row => row.name));
   } catch (err) {
     console.error(err.message);
