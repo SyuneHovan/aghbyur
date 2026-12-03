@@ -51,10 +51,35 @@ app.get('/', (req, res) => {
   res.send('Welcome to the Ojakh Recipe API!');
 });
 
+// --- SCHEMA ---
+// Recipes have an optional "notes" list (same shape as steps: { header, description }),
+// for tips, variations, storage and the like. Added once, if the column is missing.
+let schemaReady = null;
+app.use('/ojakh', async (req, res, next) => {
+  if (!schemaReady) {
+    schemaReady = ojakhPool
+      .query("ALTER TABLE recipes ADD COLUMN IF NOT EXISTS notes JSONB NOT NULL DEFAULT '[]'::jsonb")
+      .catch((err) => {
+        console.error('Could not add notes column:', err.message);
+        schemaReady = null;
+      });
+  }
+  await schemaReady;
+  next();
+});
+
+// Keeps only notes that have some text.
+function cleanNotes(notes) {
+  if (!Array.isArray(notes)) return null;
+  return notes
+    .map((n) => ({ header: String(n?.header || '').trim(), description: String(n?.description || '').trim() }))
+    .filter((n) => n.header || n.description);
+}
+
 // Inserts one recipe with its ingredients. Runs inside the caller's transaction.
-async function insertRecipe(client, { title, category, cover_image_url, ingredients = [], steps = [] }) {
-  const recipeQuery = 'INSERT INTO recipes (title, category, cover_image_url, steps) VALUES ($1, $2, $3, $4) RETURNING id';
-  const recipeResult = await client.query(recipeQuery, [title, category, cover_image_url || null, JSON.stringify(steps)]);
+async function insertRecipe(client, { title, category, cover_image_url, ingredients = [], steps = [], notes = [] }) {
+  const recipeQuery = 'INSERT INTO recipes (title, category, cover_image_url, steps, notes) VALUES ($1, $2, $3, $4, $5) RETURNING id';
+  const recipeResult = await client.query(recipeQuery, [title, category, cover_image_url || null, JSON.stringify(steps), JSON.stringify(cleanNotes(notes) || [])]);
   const recipeId = recipeResult.rows[0].id;
 
   for (const ing of ingredients) {
@@ -132,8 +157,8 @@ async function seedRecipes() {
 
       if (recipeId) {
         await client.query(
-          'UPDATE recipes SET title = $1, category = $2, steps = $3, cover_image_url = COALESCE($4, cover_image_url) WHERE id = $5',
-          [recipe.title, recipe.category, JSON.stringify(recipe.steps || []), recipe.cover_image_url || null, recipeId]
+          'UPDATE recipes SET title = $1, category = $2, steps = $3, cover_image_url = COALESCE($4, cover_image_url), notes = $6 WHERE id = $5',
+          [recipe.title, recipe.category, JSON.stringify(recipe.steps || []), recipe.cover_image_url || null, recipeId, JSON.stringify(cleanNotes(recipe.notes) || [])]
         );
         await replaceIngredients(client, recipeId, recipe.ingredients);
         console.log(`Seed ${file}: updated recipe ${recipeId}`);
@@ -227,14 +252,16 @@ app.get('/ojakh/recipes/:id', async (req, res) => {
 // --- UPDATE AN EXISTING RECIPE ---
 app.put('/ojakh/recipes/:id', async (req, res) => {
   const { id } = req.params;
-  const { title, category, cover_image_url, ingredients, steps } = req.body;
+  const { title, category, cover_image_url, ingredients, steps, notes } = req.body;
   const client = await ojakhPool.connect();
 
   try {
     await client.query('BEGIN');
 
-    const recipeQuery = 'UPDATE recipes SET title = $1, category = $2, cover_image_url = $3, steps = $4 WHERE id = $5';
-    await client.query(recipeQuery, [title, category, cover_image_url, JSON.stringify(steps), id]);
+    // notes left out (older app) keeps the existing notes.
+    const cleaned = cleanNotes(notes);
+    const recipeQuery = 'UPDATE recipes SET title = $1, category = $2, cover_image_url = $3, steps = $4, notes = COALESCE($6::jsonb, notes) WHERE id = $5';
+    await client.query(recipeQuery, [title, category, cover_image_url, JSON.stringify(steps), id, cleaned ? JSON.stringify(cleaned) : null]);
 
     await client.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [id]);
     
