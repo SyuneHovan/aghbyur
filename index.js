@@ -62,6 +62,8 @@ app.use('/ojakh', async (req, res, next) => {
       // Several categories per recipe, like tags. "category" keeps the first one
       // (used for the cover drawing and colour).
       await ojakhPool.query("ALTER TABLE recipes ADD COLUMN IF NOT EXISTS categories TEXT[] NOT NULL DEFAULT '{}'");
+      // Which part of the cover photo shows: { x, y } in %, zoom 1–3.
+      await ojakhPool.query('ALTER TABLE recipes ADD COLUMN IF NOT EXISTS cover_position JSONB');
       await ojakhPool.query(
         "UPDATE recipes SET categories = ARRAY[lower(trim(category))] WHERE cardinality(categories) = 0 AND coalesce(trim(category), '') <> ''"
       );
@@ -86,6 +88,16 @@ function cleanCategories(categories, category) {
   return [...seen];
 }
 
+// { x, y, zoom } kept in range, or null.
+function cleanPosition(p) {
+  if (!p || typeof p !== 'object') return null;
+  const clamp = (v, min, max, d) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
+  };
+  return { x: clamp(p.x, 0, 100, 50), y: clamp(p.y, 0, 100, 50), zoom: clamp(p.zoom, 1, 3, 1) };
+}
+
 // Keeps only notes that have some text.
 function cleanNotes(notes) {
   if (!Array.isArray(notes)) return null;
@@ -95,10 +107,11 @@ function cleanNotes(notes) {
 }
 
 // Inserts one recipe with its ingredients. Runs inside the caller's transaction.
-async function insertRecipe(client, { title, category, categories, cover_image_url, ingredients = [], steps = [], notes = [] }) {
+async function insertRecipe(client, { title, category, categories, cover_image_url, cover_position, ingredients = [], steps = [], notes = [] }) {
   const tags = cleanCategories(categories, category);
-  const recipeQuery = 'INSERT INTO recipes (title, category, categories, cover_image_url, steps, notes) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id';
-  const recipeResult = await client.query(recipeQuery, [title, tags[0] || null, tags, cover_image_url || null, JSON.stringify(steps), JSON.stringify(cleanNotes(notes) || [])]);
+  const position = cleanPosition(cover_position);
+  const recipeQuery = 'INSERT INTO recipes (title, category, categories, cover_image_url, steps, notes, cover_position) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id';
+  const recipeResult = await client.query(recipeQuery, [title, tags[0] || null, tags, cover_image_url || null, JSON.stringify(steps), JSON.stringify(cleanNotes(notes) || []), position ? JSON.stringify(position) : null]);
   const recipeId = recipeResult.rows[0].id;
 
   for (const ing of ingredients) {
@@ -231,7 +244,7 @@ app.post('/ojakh/recipes', async (req, res) => {
 // --- READ ALL RECIPES (List View) ---
 app.get('/ojakh/recipes', async (req, res) => {
   try {
-    const allRecipes = await ojakhPool.query("SELECT id, title, category, categories, cover_image_url FROM recipes ORDER BY created_at DESC");
+    const allRecipes = await ojakhPool.query("SELECT id, title, category, categories, cover_image_url, cover_position FROM recipes ORDER BY created_at DESC");
     res.json(allRecipes.rows);
   } catch (err) {
     console.error(err.message);
@@ -271,7 +284,7 @@ app.get('/ojakh/recipes/:id', async (req, res) => {
 // --- UPDATE AN EXISTING RECIPE ---
 app.put('/ojakh/recipes/:id', async (req, res) => {
   const { id } = req.params;
-  const { title, category, categories, cover_image_url, ingredients, steps, notes } = req.body;
+  const { title, category, categories, cover_image_url, cover_position, ingredients, steps, notes } = req.body;
   const tags = cleanCategories(categories, category);
   const client = await ojakhPool.connect();
 
@@ -280,8 +293,13 @@ app.put('/ojakh/recipes/:id', async (req, res) => {
 
     // notes left out (older app) keeps the existing notes.
     const cleaned = cleanNotes(notes);
-    const recipeQuery = 'UPDATE recipes SET title = $1, category = $2, cover_image_url = $3, steps = $4, notes = COALESCE($6::jsonb, notes), categories = $7 WHERE id = $5';
-    await client.query(recipeQuery, [title, tags[0] || null, cover_image_url, JSON.stringify(steps), id, cleaned ? JSON.stringify(cleaned) : null, tags]);
+    // cover_position left out (older app) keeps the saved one; null clears it.
+    const position = cleanPosition(cover_position);
+    const recipeQuery = `UPDATE recipes SET title = $1, category = $2, cover_image_url = $3, steps = $4,
+      notes = COALESCE($6::jsonb, notes), categories = $7,
+      cover_position = CASE WHEN $8::boolean THEN $9::jsonb ELSE cover_position END
+      WHERE id = $5`;
+    await client.query(recipeQuery, [title, tags[0] || null, cover_image_url, JSON.stringify(steps), id, cleaned ? JSON.stringify(cleaned) : null, tags, cover_position !== undefined, position ? JSON.stringify(position) : null]);
 
     await client.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [id]);
     
@@ -370,6 +388,7 @@ app.post('/ojakh/recipes/find-by-ingredients', async (req, res) => {
         r.category,
         r.categories,
         r.cover_image_url,
+        r.cover_position,
         COUNT(i.id) AS match_count
       FROM recipes r
       JOIN recipe_ingredients ri ON r.id = ri.recipe_id
