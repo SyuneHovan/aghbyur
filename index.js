@@ -64,6 +64,9 @@ app.use('/ojakh', async (req, res, next) => {
       await ojakhPool.query("ALTER TABLE recipes ADD COLUMN IF NOT EXISTS categories TEXT[] NOT NULL DEFAULT '{}'");
       // Which part of the cover photo shows: { x, y } in %, zoom 1–3.
       await ojakhPool.query('ALTER TABLE recipes ADD COLUMN IF NOT EXISTS cover_position JSONB');
+      // Ingredients keep the order they were written in.
+      await ojakhPool.query('ALTER TABLE recipe_ingredients ADD COLUMN IF NOT EXISTS position INTEGER');
+      await restoreIngredientOrder();
       await ojakhPool.query(
         "UPDATE recipes SET categories = ARRAY[lower(trim(category))] WHERE cardinality(categories) = 0 AND coalesce(trim(category), '') <> ''"
       );
@@ -86,6 +89,23 @@ function cleanCategories(categories, category) {
     if (tag) seen.add(tag);
   }
   return [...seen];
+}
+
+// One-time fix: before "position" existed, ingredients came back in no set order
+// (and saving from the app kept that shuffled order). Put the recipes added from
+// ojakh-seed back in their written order. Only rows without a position are
+// touched, so this does nothing once it has run; extra ingredients go last.
+const ORIGINAL_INGREDIENT_ORDER = {"13": ["դառը շոկոլադ", "կարագ", "ձու", "շաքարաւազ", "ալիւր", "կակաօ"], "15": ["բանան", "ձու", "շաքարաւազ", "ձէթ", "թթխմոր", "վանիլ", "ալիւր", "սոդա", "փխրեցուցիչ", "դարչին", "աղ"], "16": ["կարմիր ոսպ", "սոխ", "գազար", "ձէթ", "սխտոր", "տոմատի մածուկ", "զիրա", "հաւի արգանակ", "աղ", "կիտրոն", "կարագ", "պապրիկա", "չոր անանուխ"], "17": ["կանաչ ոսպ", "դափնու տերեւ", "սխտոր", "աղ", "դդում", "կարմիր սոխ", "ձիթապտղի իւղ", "նարշարաբ", "կիտրոն", "մածուն", "ընկոյզ"], "18": ["կանաչ ոսպ", "դափնու տերեւ", "սխտոր", "աղ", "մաղադանոս", "սամիթ", "կանաչ սոխ", "կարմիր սոխ", "ձիթապտղի իւղ", "կիտրոն", "սումախ"], "19": ["հաւի ազդր", "ջուր", "դափնու տերեւ", "եփած լոբի", "գազար", "սոխ", "կարտոֆիլ", "կիտրոն", "սամիթ", "սխտոր", "աղ"], "20": ["եփած լոբի", "դդում", "կարմիր սոխ", "ձիթապտղի իւղ", "գինձ", "աղ", "մածուն", "սխտոր", "չոր անանուխ", "կիտրոն", "նուռ", "համեմ"], "21": ["բրինձ", "ջուր", "եփած լոբի", "գազար", "սոխ", "ձէթ", "զիրա", "աղ", "սամիթ", "մածուն"], "22": ["ձու", "կաթ", "թթխմոր", "ալիւր", "շաքարաւազ", "աղ", "վանիլ", "կարագ", "խնձոր", "դարչին", "հատապտուղ"], "23": ["թթխմոր", "ձու", "կաթ", "շաքարաւազ", "վանիլ", "սոդա", "մածուն", "հատապտուղ"], "24": ["շաքարաւազ", "նարինջ", "ձու", "թթուասեր", "թթխմոր", "ձէթ", "դարչին", "կոճապղպեղ", "մշկընկոյզ", "մեխակ", "սեւ պղպեղ", "ալիւր", "սոդա", "փխրեցուցիչ", "աղ"]};
+async function restoreIngredientOrder() {
+  for (const [recipeId, names] of Object.entries(ORIGINAL_INGREDIENT_ORDER)) {
+    await ojakhPool.query(
+      `UPDATE recipe_ingredients ri SET position = array_position($2::text[], i.name) - 1
+       FROM ingredients i
+       WHERE ri.ingredient_id = i.id AND ri.recipe_id = $1 AND ri.position IS NULL
+         AND i.name = ANY($2::text[])`,
+      [Number(recipeId), names]
+    );
+  }
 }
 
 // { x, y, zoom } kept in range, or null.
@@ -114,14 +134,14 @@ async function insertRecipe(client, { title, category, categories, cover_image_u
   const recipeResult = await client.query(recipeQuery, [title, tags[0] || null, tags, cover_image_url || null, JSON.stringify(steps), JSON.stringify(cleanNotes(notes) || []), position ? JSON.stringify(position) : null]);
   const recipeId = recipeResult.rows[0].id;
 
-  for (const ing of ingredients) {
+  for (const [position, ing] of ingredients.entries()) {
     if (ing.name) {
       const ingQuery = 'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id';
       const ingResult = await client.query(ingQuery, [ing.name.toLowerCase()]);
       const ingredientId = ingResult.rows[0].id;
 
-      const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)';
-      await client.query(recipeIngQuery, [recipeId, ingredientId, ing.amount]);
+      const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount, position) VALUES ($1, $2, $3, $4)';
+      await client.query(recipeIngQuery, [recipeId, ingredientId, ing.amount, position]);
     }
   }
   return recipeId;
@@ -144,15 +164,15 @@ let seedDone = null;
 
 async function replaceIngredients(client, recipeId, ingredients = []) {
   await client.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [recipeId]);
-  for (const ing of ingredients) {
+  for (const [position, ing] of ingredients.entries()) {
     if (!ing.name) continue;
     const ingResult = await client.query(
       'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id',
       [ing.name.toLowerCase()]
     );
     await client.query(
-      'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)',
-      [recipeId, ingResult.rows[0].id, ing.amount]
+      'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount, position) VALUES ($1, $2, $3, $4)',
+      [recipeId, ingResult.rows[0].id, ing.amount, position]
     );
   }
 }
@@ -268,6 +288,7 @@ app.get('/ojakh/recipes/:id', async (req, res) => {
       FROM ingredients i 
       JOIN recipe_ingredients ri ON i.id = ri.ingredient_id 
       WHERE ri.recipe_id = $1
+      ORDER BY ri.position NULLS LAST, ri.ctid
     `;
     const ingredientsResult = await ojakhPool.query(ingredientsQuery, [id]);
     
@@ -303,14 +324,14 @@ app.put('/ojakh/recipes/:id', async (req, res) => {
 
     await client.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [id]);
     
-    for (const ing of ingredients) {
+    for (const [position, ing] of ingredients.entries()) {
       if (ing.name) {
         const ingQuery = 'INSERT INTO ingredients (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id';
         const ingResult = await client.query(ingQuery, [ing.name.toLowerCase()]);
         const ingredientId = ingResult.rows[0].id;
 
-        const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount) VALUES ($1, $2, $3)';
-        await client.query(recipeIngQuery, [id, ingredientId, ing.amount]);
+        const recipeIngQuery = 'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, amount, position) VALUES ($1, $2, $3, $4)';
+        await client.query(recipeIngQuery, [id, ingredientId, ing.amount, position]);
       }
     }
 
