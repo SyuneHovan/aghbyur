@@ -177,6 +177,27 @@ async function replaceIngredients(client, recipeId, ingredients = []) {
   }
 }
 
+const norm = (v) => String(v ?? '').trim();
+async function stepsPatchApplies(client, recipeId, patch) {
+  const row = (await client.query('SELECT steps FROM recipes WHERE id = $1', [recipeId])).rows[0];
+  if (!row) return false;
+  const current = typeof row.steps === 'string' ? JSON.parse(row.steps || '[]') : row.steps || [];
+  const a = JSON.stringify(current.map((st) => [norm(st.header), norm(st.description)]));
+  const b = JSON.stringify((patch.expect_steps || []).map((st) => [norm(st.header), norm(st.description)]));
+  if (a !== b) return false;
+  if (patch.expect_ingredients) {
+    const ings = (
+      await client.query(
+        'SELECT i.name, ri.amount FROM recipe_ingredients ri JOIN ingredients i ON i.id = ri.ingredient_id WHERE ri.recipe_id = $1',
+        [recipeId]
+      )
+    ).rows.map((r) => `${norm(r.name)}|${norm(r.amount)}`).sort();
+    const want = patch.expect_ingredients.map((r) => `${norm(r.name).toLowerCase()}|${norm(r.amount)}`).sort();
+    if (JSON.stringify(ings) !== JSON.stringify(want)) return false;
+  }
+  return true;
+}
+
 async function seedRecipes() {
   const dir = path.join(__dirname, 'ojakh-seed');
   if (!fs.existsSync(dir)) return;
@@ -194,6 +215,27 @@ async function seedRecipes() {
       await client.query('SELECT pg_advisory_xact_lock(724501)');
       const log = (await client.query('SELECT hash, recipe_id FROM ojakh_seed_log WHERE file = $1', [file])).rows[0];
       if (log && log.hash === hash) {
+        await client.query('COMMIT');
+        continue;
+      }
+
+      // A "patch" file rewrites only the steps of one recipe, and only if its
+      // steps and ingredients are still exactly as expected (nobody edited them
+      // in the app meanwhile); otherwise it leaves the recipe alone.
+      if (recipe.patch) {
+        const target = Number(recipe.patch.recipe_id);
+        const ok = await stepsPatchApplies(client, target, recipe.patch);
+        if (ok) {
+          await client.query('UPDATE recipes SET steps = $1 WHERE id = $2', [JSON.stringify(recipe.steps || []), target]);
+          console.log(`Seed ${file}: rewrote steps of recipe ${target}`);
+        } else {
+          console.log(`Seed ${file}: recipe ${target} changed in the app; steps left as they are`);
+        }
+        await client.query(
+          `INSERT INTO ojakh_seed_log (file, hash, recipe_id) VALUES ($1, $2, $3)
+           ON CONFLICT (file) DO UPDATE SET hash = EXCLUDED.hash, recipe_id = EXCLUDED.recipe_id`,
+          [file, hash, ok ? target : null]
+        );
         await client.query('COMMIT');
         continue;
       }
