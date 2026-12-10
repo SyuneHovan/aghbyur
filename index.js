@@ -224,6 +224,31 @@ async function seedRecipes() {
       // in the app meanwhile); otherwise it leaves the recipe alone.
       if (recipe.patch) {
         const target = Number(recipe.patch.recipe_id);
+        // "replace": [[old, new], …] edits phrases inside the current steps, so
+        // changes made in the app elsewhere in the text are kept.
+        if (Array.isArray(recipe.patch.replace)) {
+          const row = (await client.query('SELECT steps FROM recipes WHERE id = $1', [target])).rows[0];
+          if (row) {
+            const steps = typeof row.steps === 'string' ? JSON.parse(row.steps || '[]') : row.steps || [];
+            let applied = 0;
+            for (const [from, to] of recipe.patch.replace) {
+              const st = steps.find((x) => String(x.description || '').includes(from));
+              if (st) {
+                st.description = st.description.replace(from, to);
+                applied++;
+              }
+            }
+            await client.query('UPDATE recipes SET steps = $1 WHERE id = $2', [JSON.stringify(steps), target]);
+            console.log(`Seed ${file}: ${applied}/${recipe.patch.replace.length} phrases updated in recipe ${target}`);
+          }
+          await client.query(
+            `INSERT INTO ojakh_seed_log (file, hash, recipe_id) VALUES ($1, $2, $3)
+             ON CONFLICT (file) DO UPDATE SET hash = EXCLUDED.hash, recipe_id = EXCLUDED.recipe_id`,
+            [file, hash, row ? target : null]
+          );
+          await client.query('COMMIT');
+          continue;
+        }
         const ok = await stepsPatchApplies(client, target, recipe.patch);
         if (ok) {
           await client.query('UPDATE recipes SET steps = $1 WHERE id = $2', [JSON.stringify(recipe.steps || []), target]);
