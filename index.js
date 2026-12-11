@@ -232,11 +232,21 @@ async function seedRecipes() {
             const steps = typeof row.steps === 'string' ? JSON.parse(row.steps || '[]') : row.steps || [];
             let applied = 0;
             for (const [from, to] of recipe.patch.replace) {
-              const st = steps.find((x) => String(x.description || '').includes(from));
-              if (st) {
+              const byHeader = steps.find((x) => String(x.header || '') === from);
+              const st = byHeader || steps.find((x) => String(x.description || '').includes(from));
+              if (byHeader) {
+                byHeader.header = to;
+                applied++;
+              } else if (st) {
                 st.description = st.description.replace(from, to);
                 applied++;
               }
+            }
+            // "insert": [{ before: "<step header>", step: { header, description } }]
+            for (const { before, step } of recipe.patch.insert || []) {
+              const at = steps.findIndex((x) => String(x.header || '') === before);
+              steps.splice(at >= 0 ? at : 0, 0, step);
+              applied++;
             }
             await client.query('UPDATE recipes SET steps = $1 WHERE id = $2', [JSON.stringify(steps), target]);
             console.log(`Seed ${file}: ${applied}/${recipe.patch.replace.length} phrases updated in recipe ${target}`);
