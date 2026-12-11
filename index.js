@@ -559,6 +559,9 @@ app.get('/nvag/chords', async (req, res) => {
   }
 });
 
+// --- PARZBAN --- (teachers and lessons of the Պարզբան site; see parzban.js)
+app.use('/parzban', require('./parzban'));
+
 module.exports = app;
 
 if (require.main === module) {
