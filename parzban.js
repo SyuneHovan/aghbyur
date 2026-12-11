@@ -13,9 +13,9 @@ const pool = new Pool({
   connectionString: process.env.PARZBAN_DATABASE_URL || process.env.OJAKH_DATABASE_URL,
 });
 
-const VOICE_RE = /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+Neural$/;
+const VOICE_RE = /^[A-Za-z0-9_-]{8,64}$/; // ElevenLabs voice id
 const str = (v, max, fb = '') => (v === undefined || v === null ? fb : String(v).slice(0, max));
-const voice = (v, fb = 'hy-AM-AnahitNeural') => (VOICE_RE.test(String(v || '')) ? String(v) : fb);
+const voice = (v, fb = '') => (VOICE_RE.test(String(v || '')) ? String(v) : fb);
 const rate = (v, fb = -8) => {
   const n = Number.parseInt(v, 10);
   return Number.isFinite(n) ? Math.max(-50, Math.min(50, n)) : fb;
@@ -45,7 +45,7 @@ router.use(async (req, res, next) => {
         name TEXT NOT NULL,
         subject TEXT NOT NULL DEFAULT '',
         instructions TEXT NOT NULL DEFAULT '',
-        voice TEXT NOT NULL DEFAULT 'hy-AM-AnahitNeural',
+        voice TEXT NOT NULL DEFAULT '',
         rate INTEGER NOT NULL DEFAULT -8,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
