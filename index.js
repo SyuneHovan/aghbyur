@@ -242,6 +242,23 @@ async function seedRecipes() {
                 applied++;
               }
             }
+            // "remove": ["<step header>", …]
+            for (const h of recipe.patch.remove || []) {
+              const at = steps.findIndex((x) => String(x.header || '') === h);
+              if (at >= 0) {
+                steps.splice(at, 1);
+                applied++;
+              }
+            }
+            // "ingredient_amount": [["<name>", "<new amount>"], …]
+            for (const [name, amount] of recipe.patch.ingredient_amount || []) {
+              const r = await client.query(
+                `UPDATE recipe_ingredients ri SET amount = $3 FROM ingredients i
+                 WHERE ri.ingredient_id = i.id AND ri.recipe_id = $1 AND i.name = $2`,
+                [target, String(name).toLowerCase(), amount]
+              );
+              applied += r.rowCount ? 1 : 0;
+            }
             // "insert": [{ before: "<step header>", step: { header, description } }]
             for (const { before, step } of recipe.patch.insert || []) {
               const at = steps.findIndex((x) => String(x.header || '') === before);
