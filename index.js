@@ -266,7 +266,20 @@ async function seedRecipes() {
               applied++;
             }
             await client.query('UPDATE recipes SET steps = $1 WHERE id = $2', [JSON.stringify(steps), target]);
-            console.log(`Seed ${file}: ${applied}/${recipe.patch.replace.length} phrases updated in recipe ${target}`);
+            // "notes_replace": [[old, new], …] — the same, inside the notes.
+            if (Array.isArray(recipe.patch.notes_replace)) {
+              const nrow = (await client.query('SELECT notes FROM recipes WHERE id = $1', [target])).rows[0];
+              const notes = typeof nrow.notes === 'string' ? JSON.parse(nrow.notes || '[]') : nrow.notes || [];
+              for (const [from, to] of recipe.patch.notes_replace) {
+                const n = notes.find((x) => String(x.description || '').includes(from));
+                if (n) {
+                  n.description = n.description.replace(from, to);
+                  applied++;
+                }
+              }
+              await client.query('UPDATE recipes SET notes = $1 WHERE id = $2', [JSON.stringify(notes), target]);
+            }
+            console.log(`Seed ${file}: ${applied} changes in recipe ${target}`);
           }
           await client.query(
             `INSERT INTO ojakh_seed_log (file, hash, recipe_id) VALUES ($1, $2, $3)
