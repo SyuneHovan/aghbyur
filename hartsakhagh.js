@@ -145,7 +145,7 @@ function route(handler) {
       await handler(req, res);
     } catch (error) {
       console.error(error);
-      if (!res.headersSent) res.status(500).json({ error: 'Սերուերի սխալ․ փորձիր կրկին' });
+      if (!res.headersSent) res.status(500).json({ error: 'Սերվերի սխալ․ փորձիր կրկին' });
     }
   };
 }
@@ -176,11 +176,11 @@ function compactQuiz(quiz) {
 // What is missing before a quiz can be played, or null.
 function quizProblem(quiz) {
   if (!quiz.title) return 'Հարցախաղի անունը դատարկ է';
-  if (!quiz.questions.length) return 'Աւելացրու գոնէ մէկ հարց';
+  if (!quiz.questions.length) return 'Ավելացրու գոնե մեկ հարց';
   for (const [i, q] of quiz.questions.entries()) {
     if (!q.q) return `${i + 1}-րդ հարցի տեքստը դատարկ է`;
-    if (q.options.filter(Boolean).length < 2) return `${i + 1}-րդ հարցին պէտք է գոնէ երկու պատասխան`;
-    if (!q.options[q.answer]) return `${i + 1}-րդ հարցի ճիշտ պատասխանը նշուած չէ`;
+    if (q.options.filter(Boolean).length < 2) return `${i + 1}-րդ հարցին պետք է գոնե երկու պատասխան`;
+    if (!q.options[q.answer]) return `${i + 1}-րդ հարցի ճիշտ պատասխանը նշված չէ`;
   }
   return null;
 }
@@ -190,10 +190,10 @@ const SAMPLE_QUIZ = {
   title: 'Փորձնական հարցախաղ',
   questions: [
     { q: 'Ո՞րն է Հայաստանի ամենաբարձր լեռը։', options: ['Արագած', 'Արարատ', 'Աժդահակ', 'Կապուտջուղ'], answer: 0, time: 20 },
-    { q: 'Ո՞վ է ստեղծել հայոց այբուբենը։', options: ['Մովսէս Խորենացի', 'Մեսրոպ Մաշտոց', 'Գրիգոր Նարեկացի', 'Սահակ Պարթեւ'], answer: 1, time: 20 },
+    { q: 'Ո՞վ է ստեղծել հայոց այբուբենը։', options: ['Մովսես Խորենացի', 'Մեսրոպ Մաշտոց', 'Գրիգոր Նարեկացի', 'Սահակ Պարթև'], answer: 1, time: 20 },
     { q: 'Քանի՞ լար ունի դասական կիթառը։', options: ['4', '7', '6', '12'], answer: 2, time: 10 },
     { q: 'Ո՞րն է Արեգակնային համակարգի ամենամեծ մոլորակը։', options: ['Սատուրն', 'Երկիր', 'Նեպտուն', 'Յուպիտեր'], answer: 3, time: 20 },
-    { q: 'Սեւանը Հայաստանի ամենամեծ լիճն է։', options: ['Ճիշտ է', 'Սխալ է'], answer: 0, time: 10 },
+    { q: 'Սևանը Հայաստանի ամենամեծ լիճն է։', options: ['Ճիշտ է', 'Սխալ է'], answer: 0, time: 10 },
   ],
 };
 
@@ -219,13 +219,13 @@ const auth = route(async (req, res) => {
 
   const { username = '', password = '' } = body(req);
   const name = String(username).trim();
-  if (name.length < 3 || name.length > 32) return res.status(400).json({ error: 'Անունը պէտք է լինի 3-ից 32 նիշ' });
-  if (String(password).length < 6) return res.status(400).json({ error: 'Գաղտնաբառը պէտք է լինի առնուազն 6 նիշ' });
+  if (name.length < 3 || name.length > 32) return res.status(400).json({ error: 'Անունը պետք է լինի 3-ից 32 նիշ' });
+  if (String(password).length < 6) return res.status(400).json({ error: 'Գաղտնաբառը պետք է լինի առնվազն 6 նիշ' });
 
   let user;
   if (action === 'signup') {
     const taken = await pool.query('SELECT 1 FROM hartsakhagh_users WHERE lower(username) = lower($1)', [name]);
-    if (taken.rowCount) return res.status(409).json({ error: 'Այս անունն արդէն զբաղուած է' });
+    if (taken.rowCount) return res.status(409).json({ error: 'Այս անունն արդեն զբաղված է' });
     const { rows } = await pool.query(
       'INSERT INTO hartsakhagh_users (username, pass_hash) VALUES ($1, $2) RETURNING id, username', [name, hashPassword(String(password))]);
     user = rows[0];
@@ -239,7 +239,7 @@ const auth = route(async (req, res) => {
     }
     user = { id: rows[0].id, username: rows[0].username };
   } else {
-    return res.status(400).json({ error: 'Անյայտ գործողութիւն' });
+    return res.status(400).json({ error: 'Անյայտ գործողություն' });
   }
 
   const t = token();
@@ -263,7 +263,7 @@ const quizzes = route(async (req, res) => {
   if (req.method === 'GET') {
     if (id) {
       const { rows } = await pool.query('SELECT id, title, questions, public, updated_at FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
-      return rows[0] ? res.status(200).json({ quiz: rows[0] }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+      return rows[0] ? res.status(200).json({ quiz: rows[0] }) : res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
     }
     const { rows } = await pool.query(
       `SELECT q.id, q.title, jsonb_array_length(q.questions) AS count, q.updated_at, q.public,
@@ -277,7 +277,7 @@ const quizzes = route(async (req, res) => {
 
   if (req.query.action === 'delete') {
     const { rowCount } = await pool.query('DELETE FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
-    return rowCount ? res.status(200).json({ ok: true }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    return rowCount ? res.status(200).json({ ok: true }) : res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
   }
 
   // Public quizzes are listed for everyone and can be played alone, with a leaderboard.
@@ -285,19 +285,19 @@ const quizzes = route(async (req, res) => {
     const on = body(req).public === true;
     if (on) {
       const { rows: [row] } = await pool.query('SELECT title, questions FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
-      if (!row) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+      if (!row) return res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
       const problem = quizProblem(cleanQuiz(row));
       if (problem) return res.status(400).json({ error: problem });
     }
     const { rowCount } = await pool.query('UPDATE hartsakhagh_quizzes SET public = $1 WHERE id = $2 AND user_id = $3', [on, id, user.id]);
-    return rowCount ? res.status(200).json({ public: on }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    return rowCount ? res.status(200).json({ public: on }) : res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
   }
 
   if (req.query.action === 'copy') {
     const { rows } = await pool.query(
       `INSERT INTO hartsakhagh_quizzes (user_id, title, questions)
-       SELECT user_id, title || ' (պատճէն)', questions FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2 RETURNING id`, [id, user.id]);
-    return rows[0] ? res.status(200).json({ id: rows[0].id }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+       SELECT user_id, title || ' (պատճեն)', questions FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2 RETURNING id`, [id, user.id]);
+    return rows[0] ? res.status(200).json({ id: rows[0].id }) : res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
   }
 
   const quiz = cleanQuiz(body(req));
@@ -306,7 +306,7 @@ const quizzes = route(async (req, res) => {
     const { rowCount } = await pool.query(
       'UPDATE hartsakhagh_quizzes SET title = $1, questions = $2, updated_at = now() WHERE id = $3 AND user_id = $4',
       [quiz.title, JSON.stringify(quiz.questions), id, user.id]);
-    return rowCount ? res.status(200).json({ id }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    return rowCount ? res.status(200).json({ id }) : res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
   }
   const { rows } = await pool.query(
     'INSERT INTO hartsakhagh_quizzes (user_id, title, questions) VALUES ($1, $2, $3) RETURNING id', [user.id, quiz.title, JSON.stringify(quiz.questions)]);
@@ -341,7 +341,7 @@ const live = "phase <> 'ended' AND created_at > now() - interval '12 hours'";
 
 async function hostGame(pool, req, res, user) {
   const { rows } = await pool.query('SELECT * FROM hartsakhagh_games WHERE id = $1 AND user_id = $2', [Number(req.query.id), user.id]);
-  if (!rows[0]) res.status(404).json({ error: 'Խաղը չգտնուեց' });
+  if (!rows[0]) res.status(404).json({ error: 'Խաղը չգտնվեց' });
   return rows[0];
 }
 
@@ -419,34 +419,34 @@ const game = route(async (req, res) => {
   // ---------- players ----------
   if (action === 'peek') {
     const { rows } = await pool.query(`SELECT quiz->>'title' AS title, phase FROM hartsakhagh_games WHERE pin = $1 AND ${live}`, [String(req.query.pin || '')]);
-    return rows[0] ? res.status(200).json(rows[0]) : res.status(404).json({ error: 'Այս կոդով խաղ չկայ' });
+    return rows[0] ? res.status(200).json(rows[0]) : res.status(404).json({ error: 'Այս կոդով խաղ չկա' });
   }
 
   if (action === 'join') {
     const name = String(input.name || '').trim().replace(/\s+/g, ' ').slice(0, 20);
     if (!name) return res.status(400).json({ error: 'Գրիր անունդ' });
     const { rows: [game] } = await pool.query(`SELECT id FROM hartsakhagh_games WHERE pin = $1 AND ${live}`, [String(input.pin || '')]);
-    if (!game) return res.status(404).json({ error: 'Այս կոդով խաղ չկայ' });
+    if (!game) return res.status(404).json({ error: 'Այս կոդով խաղ չկա' });
     const t = token();
     const { rows } = await pool.query(
       'INSERT INTO hartsakhagh_players (game_id, name, token) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id', [game.id, name, t]);
-    if (!rows[0]) return res.status(409).json({ error: 'Այս անունով խաղացող արդէն կայ' });
+    if (!rows[0]) return res.status(409).json({ error: 'Այս անունով խաղացող արդեն կա' });
     return res.status(200).json({ token: t });
   }
 
   if (action === 'play' || action === 'answer') {
     const t = String(action === 'play' ? req.query.token : input.token || '');
     const { rows: [player] } = await pool.query('SELECT * FROM hartsakhagh_players WHERE token = $1', [t]);
-    if (!player) return res.status(404).json({ error: 'Դու այլեւս խաղում չես', gone: true });
+    if (!player) return res.status(404).json({ error: 'Դու այլևս խաղում չես', gone: true });
 
     if (action === 'answer') {
       const { rows: [game] } = await pool.query('SELECT * FROM hartsakhagh_games WHERE id = $1', [player.game_id]);
       const q = game?.quiz.questions[game.q_index];
       if (!q || game.phase !== 'question' || Number(input.qIndex) !== game.q_index) {
-        return res.status(409).json({ error: 'Հարցն արդէն փակ է' });
+        return res.status(409).json({ error: 'Հարցն արդեն փակ է' });
       }
       const ms = Date.now() - new Date(game.q_start).getTime();
-      if (ms < 0 || ms > q.time * 1000 + 800) return res.status(409).json({ error: 'Ժամանակն աւարտուել է' });
+      if (ms < 0 || ms > q.time * 1000 + 800) return res.status(409).json({ error: 'Ժամանակն ավարտվել է' });
       const choice = Number(input.choice);
       if (!Number.isInteger(choice) || choice < 0 || choice >= q.options.length || !q.options[choice]) {
         return res.status(400).json({ error: 'Սխալ պատասխան' });
@@ -457,13 +457,13 @@ const game = route(async (req, res) => {
       const { rowCount } = await pool.query(
         'INSERT INTO hartsakhagh_answers (game_id, player_id, q_index, choice, correct, points, ms) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',
         [game.id, player.id, game.q_index, choice, correct, points, ms]);
-      if (!rowCount) return res.status(409).json({ error: 'Արդէն պատասխանել ես' });
+      if (!rowCount) return res.status(409).json({ error: 'Արդեն պատասխանել ես' });
       if (correct) await pool.query('UPDATE hartsakhagh_players SET score = score + $1, streak = streak + 1 WHERE id = $2', [points, player.id]);
       return res.status(200).json({ ok: true });
     }
 
     const state = await playerState(pool, player);
-    return state ? res.status(200).json(state) : res.status(404).json({ error: 'Խաղն աւարտուել է', gone: true });
+    return state ? res.status(200).json(state) : res.status(404).json({ error: 'Խաղն ավարտվել է', gone: true });
   }
 
   // ---------- host ----------
@@ -472,7 +472,7 @@ const game = route(async (req, res) => {
 
   if (action === 'create') {
     const { rows: [row] } = await pool.query('SELECT title, questions FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [Number(input.quizId), user.id]);
-    if (!row) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    if (!row) return res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
     const quiz = cleanQuiz(row);
     const problem = quizProblem(quiz);
     if (problem) return res.status(400).json({ error: problem });
@@ -582,7 +582,7 @@ const solo = route(async (req, res) => {
 
   if (action === 'info') {
     const q = await quizFor(pool, Number(req.query.id), user);
-    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
     const { rows: board } = await pool.query(
       `SELECT u.username, a.score, a.right_count AS right, a.user_id = $2 AS me
          FROM hartsakhagh_attempts a JOIN hartsakhagh_users u ON u.id = a.user_id
@@ -618,7 +618,7 @@ const solo = route(async (req, res) => {
 
   if (action === 'start') {
     const q = await quizFor(pool, Number(input.quizId), user);
-    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնվեց' });
     const { rows: [open] } = await pool.query(
       'SELECT * FROM hartsakhagh_attempts WHERE quiz_id = $1 AND user_id = $2 AND finished_at IS NULL ORDER BY id DESC LIMIT 1', [q.id, user.id]);
     if (open) return res.status(200).json(soloState(open));
@@ -635,7 +635,7 @@ const solo = route(async (req, res) => {
   }
 
   const { rows: [a] } = await pool.query('SELECT * FROM hartsakhagh_attempts WHERE id = $1 AND user_id = $2', [Number(input.attemptId), user.id]);
-  if (!a) return res.status(404).json({ error: 'Խաղը չգտնուեց' });
+  if (!a) return res.status(404).json({ error: 'Խաղը չգտնվեց' });
 
   if (action === 'answer') {
     if (a.finished_at || a.answered || Number(input.qIndex) !== a.q_index) return res.status(200).json(soloState(a));
@@ -666,7 +666,7 @@ const solo = route(async (req, res) => {
     return res.status(200).json(soloState(fresh || a));
   }
 
-  return res.status(400).json({ error: 'Անյայտ գործողութիւն' });
+  return res.status(400).json({ error: 'Անյայտ գործողություն' });
 });
 
 router.all('/auth', auth);
