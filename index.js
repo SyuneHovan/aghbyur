@@ -592,6 +592,9 @@ app.get('/nvag/chords', async (req, res) => {
 // --- PARZBAN --- (teachers and lessons of the Պարզբան site; see parzban.js)
 app.use('/parzban', require('./parzban'));
 
+// --- HARTSAKHAGH --- (accounts, quizzes and live games of the Հարցախաղ site; see hartsakhagh.js)
+app.use('/hartsakhagh', require('./hartsakhagh'));
+
 module.exports = app;
 
 if (require.main === module) {
