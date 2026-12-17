@@ -77,6 +77,26 @@ function db() {
       points INT NOT NULL,
       ms INT NOT NULL,
       PRIMARY KEY (game_id, player_id, q_index));
+    ALTER TABLE hartsakhagh_quizzes ADD COLUMN IF NOT EXISTS public BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS hartsakhagh_attempts (
+      id SERIAL PRIMARY KEY,
+      quiz_id INT NOT NULL REFERENCES hartsakhagh_quizzes(id) ON DELETE CASCADE,
+      user_id INT NOT NULL REFERENCES hartsakhagh_users(id) ON DELETE CASCADE,
+      quiz JSONB NOT NULL,
+      counted BOOLEAN NOT NULL,
+      q_index INT NOT NULL DEFAULT 0,
+      q_start TIMESTAMPTZ NOT NULL DEFAULT now(),
+      answered BOOLEAN NOT NULL DEFAULT false,
+      score INT NOT NULL DEFAULT 0,
+      streak INT NOT NULL DEFAULT 0,
+      best_streak INT NOT NULL DEFAULT 0,
+      right_count INT NOT NULL DEFAULT 0,
+      ms INT NOT NULL DEFAULT 0,
+      log JSONB NOT NULL DEFAULT '[]',
+      started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      finished_at TIMESTAMPTZ);
+    CREATE UNIQUE INDEX IF NOT EXISTS hartsakhagh_attempts_counted ON hartsakhagh_attempts (quiz_id, user_id) WHERE counted;
+    CREATE INDEX IF NOT EXISTS hartsakhagh_attempts_user ON hartsakhagh_attempts (user_id, quiz_id);
   `).catch((e) => { ready = null; throw e; });
   return ready.then(() => getPool());
 }
@@ -242,12 +262,13 @@ const quizzes = route(async (req, res) => {
 
   if (req.method === 'GET') {
     if (id) {
-      const { rows } = await pool.query('SELECT id, title, questions, updated_at FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
+      const { rows } = await pool.query('SELECT id, title, questions, public, updated_at FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
       return rows[0] ? res.status(200).json({ quiz: rows[0] }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
     }
     const { rows } = await pool.query(
-      `SELECT q.id, q.title, jsonb_array_length(q.questions) AS count, q.updated_at,
-              (SELECT count(*) FROM hartsakhagh_games g WHERE g.quiz_id = q.id)::int AS plays
+      `SELECT q.id, q.title, jsonb_array_length(q.questions) AS count, q.updated_at, q.public,
+              (SELECT count(*) FROM hartsakhagh_games g WHERE g.quiz_id = q.id)::int AS plays,
+              (SELECT count(*) FROM hartsakhagh_attempts a WHERE a.quiz_id = q.id AND a.counted)::int AS solo
          FROM hartsakhagh_quizzes q WHERE q.user_id = $1 ORDER BY q.updated_at DESC`, [user.id]);
     return res.status(200).json({ quizzes: rows });
   }
@@ -257,6 +278,19 @@ const quizzes = route(async (req, res) => {
   if (req.query.action === 'delete') {
     const { rowCount } = await pool.query('DELETE FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
     return rowCount ? res.status(200).json({ ok: true }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+  }
+
+  // Public quizzes are listed for everyone and can be played alone, with a leaderboard.
+  if (req.query.action === 'publish') {
+    const on = body(req).public === true;
+    if (on) {
+      const { rows: [row] } = await pool.query('SELECT title, questions FROM hartsakhagh_quizzes WHERE id = $1 AND user_id = $2', [id, user.id]);
+      if (!row) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+      const problem = quizProblem(cleanQuiz(row));
+      if (problem) return res.status(400).json({ error: problem });
+    }
+    const { rowCount } = await pool.query('UPDATE hartsakhagh_quizzes SET public = $1 WHERE id = $2 AND user_id = $3', [on, id, user.id]);
+    return rowCount ? res.status(200).json({ public: on }) : res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
   }
 
   if (req.query.action === 'copy') {
@@ -474,8 +508,170 @@ const game = route(async (req, res) => {
   return res.status(200).json(await hostState(pool, fresh));
 });
 
+// ---------- /solo ----------
+// One person plays a public quiz alone. The server keeps the clock and the score.
+// Only a user's first attempt at a quiz counts for the leaderboards (later ones are practice),
+// and never on a quiz of their own.
+//   GET  ?action=list                 public quizzes
+//   GET  ?action=info&id=             a quiz, its top 10 and my result
+//   GET  ?action=top                  everyone, by the sum of their counted scores
+//   POST ?action=start {quizId}       new attempt, or the unfinished one
+//   POST ?action=answer {attemptId, qIndex, choice}   choice -1 when time ran out
+//   POST ?action=next {attemptId}
+
+function soloState(a) {
+  const q = a.quiz.questions[a.q_index];
+  const last = a.log[a.log.length - 1];
+  return {
+    id: a.id, quizId: a.quiz_id, title: a.quiz.title, total: a.quiz.questions.length, counted: a.counted,
+    qIndex: a.q_index, answered: a.answered, finished: !!a.finished_at,
+    score: a.score, streak: a.streak, bestStreak: a.best_streak, right: a.right_count,
+    serverNow: Date.now(), startAt: new Date(a.q_start).getTime(),
+    question: q ? { q: q.q, options: q.options, time: q.time } : null,
+    result: a.answered && last && last.q === a.q_index ? last : null,
+  };
+}
+
+async function quizFor(pool, id, user) {
+  const { rows: [q] } = await pool.query(
+    `SELECT q.id, q.title, q.questions, q.public, q.user_id, u.username AS author
+       FROM hartsakhagh_quizzes q JOIN hartsakhagh_users u ON u.id = q.user_id
+      WHERE q.id = $1 AND (q.public OR q.user_id = $2)`, [id, user?.id || 0]);
+  return q;
+}
+
+const BOARD_ORDER = 'score DESC, ms ASC, started_at ASC';
+
+const solo = route(async (req, res) => {
+  const pool = await db();
+  const action = req.query.action;
+  const user = await currentUser(req);
+
+  if (action === 'list') {
+    const { rows } = await pool.query(
+      `SELECT q.id, q.title, jsonb_array_length(q.questions) AS count, u.username AS author, q.updated_at,
+              (SELECT count(*) FROM hartsakhagh_attempts a WHERE a.quiz_id = q.id AND a.counted)::int AS players,
+              (SELECT score FROM hartsakhagh_attempts a WHERE a.quiz_id = q.id AND a.user_id = $1 AND a.counted) AS my_score,
+              q.user_id = $1 AS mine
+         FROM hartsakhagh_quizzes q JOIN hartsakhagh_users u ON u.id = q.user_id
+        WHERE q.public AND jsonb_array_length(q.questions) > 0
+        ORDER BY players DESC, q.updated_at DESC LIMIT 300`, [user?.id || 0]);
+    return res.status(200).json({ quizzes: rows });
+  }
+
+  if (action === 'top') {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.username, sum(a.score)::int AS score, count(*)::int AS quizzes, sum(a.right_count)::int AS right
+         FROM hartsakhagh_attempts a
+         JOIN hartsakhagh_users u ON u.id = a.user_id
+         JOIN hartsakhagh_quizzes q ON q.id = a.quiz_id AND q.public
+        WHERE a.counted
+        GROUP BY u.id ORDER BY score DESC, quizzes DESC, u.username LIMIT 100`);
+    const i = user ? rows.findIndex((r) => r.id === user.id) : -1;
+    let me = i >= 0 ? { ...rows[i], rank: i + 1 } : null;
+    if (user && !me) {
+      const { rows: [mine] } = await pool.query(
+        `WITH t AS (SELECT a.user_id, sum(a.score) AS score FROM hartsakhagh_attempts a
+                      JOIN hartsakhagh_quizzes q ON q.id = a.quiz_id AND q.public WHERE a.counted GROUP BY a.user_id)
+         SELECT (SELECT score FROM t WHERE user_id = $1)::int AS score,
+                (SELECT count(*) FROM t WHERE score > (SELECT score FROM t WHERE user_id = $1))::int + 1 AS rank`, [user.id]);
+      if (mine?.score != null) me = { username: user.username, score: mine.score, rank: mine.rank };
+    }
+    return res.status(200).json({ top: rows.map(({ id, ...r }) => ({ ...r, me: user?.id === id })), me });
+  }
+
+  if (action === 'info') {
+    const q = await quizFor(pool, Number(req.query.id), user);
+    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    const { rows: board } = await pool.query(
+      `SELECT u.username, a.score, a.right_count AS right, a.user_id = $2 AS me
+         FROM hartsakhagh_attempts a JOIN hartsakhagh_users u ON u.id = a.user_id
+        WHERE a.quiz_id = $1 AND a.counted AND a.finished_at IS NOT NULL ORDER BY ${BOARD_ORDER} LIMIT 10`, [q.id, user?.id || 0]);
+    const { rows: [{ n }] } = await pool.query(
+      'SELECT count(*)::int AS n FROM hartsakhagh_attempts WHERE quiz_id = $1 AND counted AND finished_at IS NOT NULL', [q.id]);
+    let mine = null;
+    if (user) {
+      const { rows: [a] } = await pool.query(
+        `SELECT score, right_count AS right, ms, finished_at FROM hartsakhagh_attempts
+          WHERE quiz_id = $1 AND user_id = $2 AND counted`, [q.id, user.id]);
+      if (a?.finished_at) {
+        const { rows: [{ rank }] } = await pool.query(
+          `SELECT count(*)::int + 1 AS rank FROM hartsakhagh_attempts WHERE quiz_id = $1 AND counted AND finished_at IS NOT NULL
+             AND (score > $2 OR (score = $2 AND ms < $3))`, [q.id, a.score, a.ms]);
+        mine = { score: a.score, right: a.right, rank };
+      }
+      const { rows: [open] } = await pool.query(
+        'SELECT id FROM hartsakhagh_attempts WHERE quiz_id = $1 AND user_id = $2 AND finished_at IS NULL LIMIT 1', [q.id, user.id]);
+      if (open) mine = { ...(mine || {}), open: open.id };
+      if (!mine && a) mine = { started: true };
+    }
+    const questions = q.questions.filter((x) => x.q);
+    return res.status(200).json({
+      id: q.id, title: q.title, author: q.author, count: questions.length, public: q.public, own: user?.id === q.user_id,
+      seconds: questions.reduce((t, x) => t + (Number(x.time) || 20), 0), players: n, board, mine,
+    });
+  }
+
+  if (!user) return res.status(401).json({ error: 'Մուտք գործիր' });
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
+  const input = body(req);
+
+  if (action === 'start') {
+    const q = await quizFor(pool, Number(input.quizId), user);
+    if (!q) return res.status(404).json({ error: 'Հարցախաղը չգտնուեց' });
+    const { rows: [open] } = await pool.query(
+      'SELECT * FROM hartsakhagh_attempts WHERE quiz_id = $1 AND user_id = $2 AND finished_at IS NULL ORDER BY id DESC LIMIT 1', [q.id, user.id]);
+    if (open) return res.status(200).json(soloState(open));
+    const quiz = cleanQuiz(q);
+    const problem = quizProblem(quiz);
+    if (problem) return res.status(400).json({ error: problem });
+    const { rows: [{ n }] } = await pool.query(
+      'SELECT count(*)::int AS n FROM hartsakhagh_attempts WHERE quiz_id = $1 AND user_id = $2', [q.id, user.id]);
+    const counted = n === 0 && q.user_id !== user.id;
+    const { rows: [a] } = await pool.query(
+      'INSERT INTO hartsakhagh_attempts (quiz_id, user_id, quiz, counted) VALUES ($1, $2, $3, $4) RETURNING *',
+      [q.id, user.id, JSON.stringify(compactQuiz(quiz)), counted]);
+    return res.status(200).json(soloState(a));
+  }
+
+  const { rows: [a] } = await pool.query('SELECT * FROM hartsakhagh_attempts WHERE id = $1 AND user_id = $2', [Number(input.attemptId), user.id]);
+  if (!a) return res.status(404).json({ error: 'Խաղը չգտնուեց' });
+
+  if (action === 'answer') {
+    if (a.finished_at || a.answered || Number(input.qIndex) !== a.q_index) return res.status(200).json(soloState(a));
+    const q = a.quiz.questions[a.q_index];
+    const ms = Math.max(0, Date.now() - new Date(a.q_start).getTime());
+    let choice = Number(input.choice);
+    if (!Number.isInteger(choice) || choice < -1 || choice >= q.options.length) choice = -1;
+    if (ms > q.time * 1000 + 1500) choice = -1; // too late
+    const correct = choice === q.answer;
+    const speed = Math.max(0, 1 - ms / (q.time * 1000));
+    const points = correct ? Math.round(500 + 500 * speed) + Math.min(a.streak, 5) * 100 : 0;
+    const streak = correct ? a.streak + 1 : 0;
+    const entry = { q: a.q_index, choice, answer: q.answer, correct, points };
+    const done = a.q_index + 1 >= a.quiz.questions.length;
+    const { rows: [fresh] } = await pool.query(
+      `UPDATE hartsakhagh_attempts SET answered = true, score = score + $2, streak = $3, best_streak = greatest(best_streak, $3),
+              right_count = right_count + $4, ms = ms + $5, log = log || $6::jsonb, finished_at = CASE WHEN $7 THEN now() END
+        WHERE id = $1 AND NOT answered RETURNING *`,
+      [a.id, points, streak, correct ? 1 : 0, Math.min(ms, q.time * 1000), JSON.stringify([entry]), done]);
+    return res.status(200).json(soloState(fresh || a));
+  }
+
+  if (action === 'next') {
+    if (!a.answered || a.finished_at) return res.status(200).json(soloState(a));
+    const { rows: [fresh] } = await pool.query(
+      `UPDATE hartsakhagh_attempts SET q_index = q_index + 1, answered = false, q_start = now()
+        WHERE id = $1 AND answered RETURNING *`, [a.id]);
+    return res.status(200).json(soloState(fresh || a));
+  }
+
+  return res.status(400).json({ error: 'Անյայտ գործողութիւն' });
+});
+
 router.all('/auth', auth);
 router.all('/quizzes', quizzes);
 router.all('/game', game);
+router.all('/solo', solo);
 
 module.exports = router;
